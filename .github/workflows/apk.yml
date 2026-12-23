@@ -1,0 +1,188 @@
+name: APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Crear proyecto
+        run: |
+          mkdir -p src/main/java/com/ejemplo/burbuja
+          cat > settings.gradle <<'E'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "burbuja"
+          E
+          cat > build.gradle <<'E'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.ejemplo.burbuja'
+              compileSdk 35
+              defaultConfig {
+                  minSdk 26
+                  targetSdk 33
+              }
+          }
+          E
+          cat > src/main/AndroidManifest.xml <<'E'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+            <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+            <application android:label="Burbuja">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:theme="@android:style/Theme.Translucent.NoTitleBar">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".Burbuja"/>
+            </application>
+          </manifest>
+          E
+          cat > src/main/java/com/ejemplo/burbuja/MainActivity.java <<'E'
+          package com.ejemplo.burbuja;
+
+          import android.content.Intent;
+          import android.net.Uri;
+          import android.provider.Settings;
+
+          public class MainActivity extends android.app.Activity {
+              private boolean pedido;
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  if (Settings.canDrawOverlays(this)) {
+                      startForegroundService(new Intent(this, Burbuja.class));
+                      finish();
+                  } else if (!pedido) {
+                      pedido = true;
+                      startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                              Uri.parse("package:" + getPackageName())));
+                  } else {
+                      finish();
+                  }
+              }
+          }
+          E
+          cat > src/main/java/com/ejemplo/burbuja/Burbuja.java <<'E'
+          package com.ejemplo.burbuja;
+
+          import android.app.*;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.graphics.PixelFormat;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.IBinder;
+          import android.view.*;
+          import android.widget.*;
+
+          public class Burbuja extends Service {
+              private WindowManager wm;
+              private View circulo;
+              private LinearLayout ventana;
+              private WindowManager.LayoutParams pos;
+              private boolean abierta;
+
+              @Override
+              public IBinder onBind(Intent i) { return null; }
+
+              @Override
+              public int onStartCommand(Intent i, int flags, int id) {
+                  getSystemService(NotificationManager.class).createNotificationChannel(
+                          new NotificationChannel("b", "Burbuja", NotificationManager.IMPORTANCE_LOW));
+                  startForeground(1, new Notification.Builder(this, "b")
+                          .setSmallIcon(android.R.drawable.ic_menu_view)
+                          .setContentTitle("Burbuja activa").build());
+                  return START_NOT_STICKY;
+              }
+
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+                  wm = getSystemService(WindowManager.class);
+
+                  GradientDrawable fondo = new GradientDrawable();
+                  fondo.setShape(GradientDrawable.OVAL);
+                  fondo.setColor(Color.BLACK);
+                  fondo.setStroke(6, Color.WHITE);
+                  circulo = new View(this);
+                  circulo.setBackground(fondo);
+
+                  int lado = (int) (56 * getResources().getDisplayMetrics().density);
+                  pos = params(lado, lado);
+                  pos.gravity = Gravity.TOP | Gravity.LEFT;
+                  pos.x = 30;
+                  pos.y = 300;
+
+                  ventana = new LinearLayout(this);
+                  ventana.setOrientation(LinearLayout.VERTICAL);
+                  ventana.setBackgroundColor(Color.rgb(30, 36, 50));
+                  ventana.setPadding(60, 40, 60, 40);
+                  TextClock reloj = new TextClock(this);
+                  reloj.setTextSize(40);
+                  reloj.setTextColor(Color.WHITE);
+                  ventana.addView(reloj);
+                  Button salir = new Button(this);
+                  salir.setText("Quitar burbuja");
+                  salir.setOnClickListener(v -> stopSelf());
+                  ventana.addView(salir);
+
+                  circulo.setOnTouchListener(new View.OnTouchListener() {
+                      float x, y;
+                      int ix, iy;
+                      boolean movido;
+
+                      @Override
+                      public boolean onTouch(View v, MotionEvent e) {
+                          if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                              x = e.getRawX();
+                              y = e.getRawY();
+                              ix = pos.x;
+                              iy = pos.y;
+                              movido = false;
+                          } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                              float dx = e.getRawX() - x, dy = e.getRawY() - y;
+                              if (Math.abs(dx) > 20 || Math.abs(dy) > 20) movido = true;
+                              if (movido) {
+                                  pos.x = ix + (int) dx;
+                                  pos.y = iy + (int) dy;
+                                  wm.updateViewLayout(circulo, pos);
+                              }
+                          } else if (e.getAction() == MotionEvent.ACTION_UP && !movido) {
+                              alternar();
+                          }
+                          return true;
+                      }
+                  });
+                  wm.addView(circulo, pos);
+              }
+
+              private void alternar() {
+                  if (abierta) wm.removeViewImmediate(ventana);
+                  else wm.addView(ventana, params(-2, -2));
+                  abierta = !abierta;
+              }
+
+              private WindowManager.LayoutParams params(int ancho, int alto) {
+                  return new WindowManager.LayoutParams(ancho, alto,
+                          WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                          PixelFormat.TRANSLUCENT);
+              }
+
+              @Override
+              public void onDestroy() {
+                  if (abierta) wm.removeViewImmediate(ventana);
+                  wm.removeViewImmediate(circulo);
+                  super.onDestroy();
+              }
+          }
+          E
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with: { name: burbuja-apk, path: build/outputs/apk/debug/*.apk }
